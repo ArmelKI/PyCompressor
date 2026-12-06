@@ -16,7 +16,7 @@ def get_unique_output_path(input_path, suffix="_compressed"):
     new_filename = f"{name}{suffix}{ext}" # Create new filename with suffix
     outpout_path = os.path.join(directory, new_filename)
     counter = 1 # To handle potential name collisions
-    while os.path.exists(outpout_path): # Check if file already exists
+    while os.path.lexists(outpout_path): # Check if file already exists
         new_filename = f"{name}{suffix}({counter}){ext}" # Append counter to filename
         outpout_path = os.path.join(directory, new_filename) # Create new output path
         counter += 1 # Increment counter

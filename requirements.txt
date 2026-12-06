@@ -1,4 +1,4 @@
 customtkinter
 Pillow
-pikepdf
+pypdf
 packaging

@@ -1,22 +1,24 @@
 import customtkinter as ctk
 import os
-import threading
+from queue import Empty, SimpleQueue
+from threading import Thread
 from tkinter import filedialog
 
-# Logic Imports
-from logic.file_manager import get_unique_output_path, get_size_mb, format_size, calculate_savings
-from logic.compressor_img import compress_image
-from logic.compressor_pdf import compress_pdf
+from logic.batch import compress_batch
+from logic.file_manager import format_size, calculate_savings
 
 class PyCompressorApp(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.selected_files = [] 
-        
+        self.selected_files = []
+        self.worker_events = SimpleQueue()
+        self.running = False
+
         # --- WINDOW SETUP ---
-        self.title("PyCompressor - English Edition")
+        self.title("PyCompressor")
         self.geometry("800x600")
-        ctk.set_appearance_mode("System") 
+        self.minsize(660, 510)
+        ctk.set_appearance_mode("System")
         ctk.set_default_color_theme("blue")
 
         self.grid_columnconfigure(0, weight=1)
@@ -25,9 +27,10 @@ class PyCompressorApp(ctk.CTk):
         # ================= ZONE 1: IMPORT =================
         self.frame_import = ctk.CTkFrame(self)
         self.frame_import.grid(row=0, column=0, sticky="nsew", padx=20, pady=(20, 10))
-        
-        self.label_import = ctk.CTkLabel(self.frame_import, text="Files to import", font=("Arial", 16,"bold"))
-        self.label_import.pack(pady=10)
+
+        self.label_import = ctk.CTkLabel(self.frame_import, text="PyCompressor", font=("Arial", 24, "bold"))
+        self.label_import.pack(pady=(13, 2))
+        ctk.CTkLabel(self.frame_import, text="JPEG, PNG and PDF").pack(pady=(0, 5))
 
         self.scroll_files = ctk.CTkScrollableFrame(self.frame_import, label_text="List empty")
         self.scroll_files.pack(fill="both", expand=True, padx=10, pady=10)
@@ -42,18 +45,18 @@ class PyCompressorApp(ctk.CTk):
         # Quality Label (Updates dynamically now)
         self.label_quality = ctk.CTkLabel(self.frame_settings, text="Quality Level: 80%")
         self.label_quality.grid(row=0, column=0, padx=20, pady=20)
-        
+
         # Slider with 'command' to update the label
         self.slider_quality = ctk.CTkSlider(
-            self.frame_settings, 
-            from_=10, to=100, 
-            number_of_steps=90, 
+            self.frame_settings,
+            from_=10, to=100,
+            number_of_steps=90,
             width=300,
             command=self.update_quality_label # <--- FIX 1: Updates label on drag
         )
         self.slider_quality.set(80)
         self.slider_quality.grid(row=0, column=1, padx=10, pady=20, sticky="ew")
-        
+
         self.frame_settings.grid_columnconfigure(1, weight=1)
 
         self.check_resize = ctk.CTkCheckBox(self.frame_settings, text="Resize to HD (1920px)")
@@ -68,9 +71,9 @@ class PyCompressorApp(ctk.CTk):
         self.progress_bar.pack(fill="x", pady=(0,10))
 
         self.button_compress = ctk.CTkButton(
-            self.frame_actions, 
-            text="START COMPRESSION", 
-            height=50, 
+            self.frame_actions,
+            text="START COMPRESSION",
+            height=50,
             font=("Arial", 16, "bold"),
             command=self.start_compression_thread
         )
@@ -88,134 +91,110 @@ class PyCompressorApp(ctk.CTk):
         self.label_quality.configure(text=f"Quality Level: {val_int}%")
 
     def open_file_dialog(self):
-        print("DEBUG: Opening File Dialog...") 
-        
-        # FIX 2: Simplified filters for Linux compatibility
-        # Using "*.*" ensures the OS doesn't hide files because of casing (jpg vs JPG)
         filepaths = filedialog.askopenfilenames(
-            title="Select Files",
-            filetypes=[("All Files", "*.*")] 
+            title="Select files",
+            filetypes=[("Images and PDF", ("*.jpg", "*.jpeg", "*.png", "*.pdf")), ("All files", "*")],
         )
+        self.selected_files = list(dict.fromkeys([*self.selected_files, *filepaths]))
+        self.update_file_list_ui()
 
-        print(f"DEBUG: Dialog returned: {filepaths}") 
+    def remove_file(self, path):
+        if not self.running:
+            self.selected_files.remove(path)
+            self.update_file_list_ui()
 
-        if filepaths:
-            # Check if list is valid
-            if len(filepaths) > 0:
-                for path in filepaths:
-                    if path not in self.selected_files: 
-                        self.selected_files.append(path)
-                self.update_file_list_ui()
-            else:
-                print("DEBUG: Filepaths is empty list")
-        else:
-            print("DEBUG: User cancelled or nothing selected")
-    
-    def update_file_list_ui(self):
-        # 1. Clean UI
+    def update_file_list_ui(self, outputs=()):
         for widget in self.scroll_files.winfo_children():
             widget.destroy()
 
-        # 2. Add files to UI
-        for path in self.selected_files:
-            filename = os.path.basename(path) 
-            extension = os.path.splitext(filename)[1].lower()
-            
-            row_frame = ctk.CTkFrame(self.scroll_files, fg_color="transparent")
-            row_frame.pack(fill="x", pady=2)
-            
-            # Icon logic
-            icon = "❓"
-            if extension in [".jpg", ".jpeg", ".png"]: icon = "🖼️"
-            if extension == ".pdf": icon = "📄"
+        rows = [(path, False) for path in self.selected_files]
+        rows.extend((path, True) for path in outputs)
+        for path, compressed in rows:
+            filename = os.path.basename(path)
+            extension = os.path.splitext(filename)[1].upper().lstrip(".")
+            row = ctk.CTkFrame(self.scroll_files)
+            row.pack(fill="x", pady=3, padx=4)
+            ctk.CTkLabel(row, text=extension, width=48).pack(side="left", padx=5, pady=5)
+            ctk.CTkLabel(row, text=filename, anchor="w").pack(side="left", fill="x", expand=True, padx=4)
+            if compressed:
+                ctk.CTkLabel(row, text="Saved to disk", text_color=("#276143", "#84d7a4")).pack(side="right", padx=10)
+            else:
+                ctk.CTkButton(row, text="Remove", width=70, height=28, fg_color="transparent",
+                              text_color=("#243543", "#dce9f3"),
+                              command=lambda selected=path: self.remove_file(selected)).pack(side="right", padx=6)
 
-            label = ctk.CTkLabel(row_frame, text=f"{icon}  {filename}", anchor="w")
-            label.pack(side="left", padx=5)
-
-        # 3. Update status
         count = len(self.selected_files)
-        print(f"DEBUG: Total files in memory: {count}") 
-        
-        self.label_status.configure(text=f"{count} file(s) ready")
-        
-        if count > 0:
-            self.scroll_files.configure(label_text=f"{count} Files Selected")
-        else:
-            self.scroll_files.configure(label_text="List empty")
+        heading = "Batch results" if outputs else f"{count} files selected" if count else "List empty"
+        self.scroll_files.configure(label_text=heading)
+        self.label_status.configure(text=f"{count} file(s) ready" if count else "Ready", text_color="gray")
 
     def start_compression_thread(self):
-        print("DEBUG: Start button clicked") 
+        if self.running:
+            return
         if not self.selected_files:
-            self.label_status.configure(text="No files selected!", text_color="#ff5555")
-            print("DEBUG: ERROR - No files in list")
+            self.label_status.configure(text="No files selected", text_color="#ff6d6d")
             return
 
-        self.button_compress.configure(state="disabled", text="Processing...")
+        self.running = True
+        files = tuple(self.selected_files)
+        quality = int(self.slider_quality.get())
+        max_width = 1920 if self.check_resize.get() else None
+        self.set_processing(True)
         self.progress_bar.set(0)
-        
-        threading.Thread(target=self.run_compression_process, daemon=True).start()
+        self.label_status.configure(text="Processing…", text_color="gray")
 
-    def run_compression_process(self):
-        total_files = len(self.selected_files)
-        success_count = 0
-        total_size_before = 0
-        total_size_after = 0
-        
-        # Get settings from UI
-        quality_val = int(self.slider_quality.get())
-        do_resize = bool(self.check_resize.get())
-        
-        print(f"DEBUG: Starting compression with Quality={quality_val}, Resize={do_resize}")
-
-        for index, file_path in enumerate(self.selected_files):
+        def worker():
             try:
-                # Measure size BEFORE
-                size_before = get_size_mb(file_path)
-                total_size_before += size_before
+                result = compress_batch(files, quality, max_width, self.report_progress)
+                self.worker_events.put(("completed", result))
+            except Exception:
+                self.worker_events.put(("error", None))
 
-                # Update Status
-                filename = os.path.basename(file_path)
-                self.label_status.configure(text=f"Processing: {filename}...")
-                
-                # Output Path
-                output_path = get_unique_output_path(file_path, suffix="_min")
-                extension = os.path.splitext(file_path)[1].lower()
-                result = False
-                
-                # Processing
-                if extension == ".pdf":
-                    result = compress_pdf(file_path, output_path)
-                elif extension in [".jpg", ".jpeg", ".png"]:
-                    # max_w is int or None
-                    max_w = 1920 if do_resize else None
-                    result = compress_image(file_path, output_path, quality=quality_val, max_width=max_w)
-                
-                if result:
-                    success_count += 1
-                    size_after = get_size_mb(output_path)
-                    total_size_after += size_after
-                    print(f"DEBUG: Success on {filename}")
-                else:
-                    print(f"DEBUG: Failed on {filename}")
+        Thread(target=worker, daemon=True).start()
+        self.after(30, self.poll_worker)
 
-                # Progress
-                progress = (index + 1) / total_files
-                self.progress_bar.set(progress)
-            except Exception as e:
-                print(f"DEBUG: CRITICAL ERROR on {file_path}: {e}")
+    def report_progress(self, done, total):
+        self.worker_events.put(("progress", (done, total)))
 
-        # FINISHED
-        saved_mb = total_size_before - total_size_after
-        saved_percent = calculate_savings(total_size_before, total_size_after)
-        
-        final_message = (
-            f"Done! {success_count}/{total_files} files.\n"
-            f"Saved: {format_size(saved_mb)} (-{saved_percent}%)"
-        )
-        
-        self.label_status.configure(text=final_message, text_color="#55ff55") 
-        self.button_compress.configure(state="normal", text="START COMPRESSION")
-        
-        # Clear list
-        self.selected_files = [] 
-        self.update_file_list_ui()
+    def set_processing(self, running):
+        state = "disabled" if running else "normal"
+        for control in (self.button_add_file, self.slider_quality, self.check_resize, self.button_compress):
+            control.configure(state=state)
+        self.button_compress.configure(text="Processing…" if running else "START COMPRESSION")
+
+    def poll_worker(self):
+        while True:
+            try:
+                event, value = self.worker_events.get_nowait()
+            except Empty:
+                self.after(30, self.poll_worker)
+                return
+            if event == "progress":
+                done, total = value
+                self.progress_bar.set(done / total)
+                self.label_status.configure(text=f"Processed {done} of {total}")
+                continue
+
+            self.running = False
+            self.set_processing(False)
+            if event == "error":
+                self.label_status.configure(text="Compression stopped. Check the selected files.", text_color="#ff6d6d")
+            else:
+                self.show_result(value)
+            return
+
+    def show_result(self, result):
+        self.selected_files = list(map(str, result.failures))
+        self.update_file_list_ui(outputs=result.outputs)
+
+        successful = result.total - len(result.failures)
+        message = f"Done · {successful}/{result.total} files"
+        if successful:
+            delta = result.original_bytes - result.compressed_bytes
+            size_label = format_size(abs(delta) / (1024 * 1024))
+            percent = abs(calculate_savings(result.original_bytes, result.compressed_bytes))
+            change = "Saved" if delta >= 0 else "Larger output"
+            message += f" · {change}: {size_label} ({percent:g}%)"
+        if result.failures:
+            message += " · Unprocessed files kept in the list"
+        self.label_status.configure(text=message, text_color="#ffbf72" if result.failures else "#6dc991")
