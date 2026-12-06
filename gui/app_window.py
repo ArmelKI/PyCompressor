@@ -27,16 +27,18 @@ class PyCompressorApp(ctk.CTk):
         # ================= ZONE 1: IMPORT =================
         self.frame_import = ctk.CTkFrame(self)
         self.frame_import.grid(row=0, column=0, sticky="nsew", padx=20, pady=(20, 10))
+        self.frame_import.grid_columnconfigure(0, weight=1)
+        self.frame_import.grid_rowconfigure(2, weight=1)
 
         self.label_import = ctk.CTkLabel(self.frame_import, text="PyCompressor", font=("Arial", 24, "bold"))
-        self.label_import.pack(pady=(13, 2))
-        ctk.CTkLabel(self.frame_import, text="JPEG, PNG and PDF").pack(pady=(0, 5))
+        self.label_import.grid(row=0, column=0, pady=(13, 2))
+        ctk.CTkLabel(self.frame_import, text="JPEG, PNG and PDF").grid(row=1, column=0)
 
         self.scroll_files = ctk.CTkScrollableFrame(self.frame_import, label_text="List empty")
-        self.scroll_files.pack(fill="both", expand=True, padx=10, pady=10)
+        self.scroll_files.grid(row=2, column=0, sticky="nsew", padx=10, pady=10)
 
         self.button_add_file = ctk.CTkButton(self.frame_import, text="+ Add Files", width=200, command=self.open_file_dialog)
-        self.button_add_file.pack(pady=10)
+        self.button_add_file.grid(row=3, column=0, pady=(0, 10))
 
         # ================= ZONE 2: SETTINGS =================
         self.frame_settings = ctk.CTkFrame(self)
